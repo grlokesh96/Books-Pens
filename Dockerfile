@@ -28,7 +28,7 @@ RUN npm run build
 # ============================================================
 # Stage 3: Production
 # ============================================================
-FROM node:24-alpine3.24 AS runner
+FROM node:26-alpine3.24 AS runner
 
 WORKDIR /app
 
