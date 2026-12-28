@@ -1,0 +1,60 @@
+name: Aikido Security
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  push:
+    branches: [main]
+
+# Aikido reads the commits through its GitHub App. No checkout or GitHub token access.
+permissions: {}
+
+concurrency:
+  group: aikido-security-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  aikido:
+    name: Aikido SAST and SCA
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Reject unsupported fork scans
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        run: |
+          echo "::error::This secret-based workflow supports same-repository PRs only. Use an approved Aikido integration for forks."
+          exit 1
+
+      - name: Install the pinned Aikido CI client
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/aikido" --ignore-scripts --no-audit --no-fund \
+            --save-exact @aikidosec/ci-api-client@1.0.28
+
+      - name: Check source code and dependencies
+        shell: bash
+        env:
+          AIKIDO_CLIENT_API_KEY: ${{ secrets.AIKIDO_CLIENT_API_KEY }}
+          REPO_ID: ${{ github.repository_id }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+          MIN_SEVERITY: HIGH
+        run: |
+          set -euo pipefail
+          if [[ -z "$AIKIDO_CLIENT_API_KEY" ]]; then
+            echo "::error::AIKIDO_CLIENT_API_KEY is unavailable. Check Actions or Dependabot secrets."
+            exit 1
+          fi
+
+          # Dependency gating (SCA) is enabled by default. Opt in to SAST gating too.
+          cli="$RUNNER_TEMP/aikido/node_modules/.bin/aikido-api-client"
+          options=(--apikey "$AIKIDO_CLIENT_API_KEY" --fail-on-sast-scan
+                   --minimum-severity-level "$MIN_SEVERITY")
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            "$cli" scan "${options[@]}" -- "$REPO_ID" "$BASE_SHA" "$HEAD_SHA" "$HEAD_BRANCH"
+          else
+            "$cli" scan-release "${options[@]}" -- "$REPO_ID" "$GITHUB_SHA"
+          fi
